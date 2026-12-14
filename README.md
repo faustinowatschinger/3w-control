@@ -1,101 +1,102 @@
 # 3W Control
 
-Plataforma IoT industrial para monitorear y operar a distancia cámaras frigoríficas de conservación de fruta. Lee los PLC de cada planta, centraliza la telemetría en tiempo real, dispara alertas y permite ajustar consignas desde una app de escritorio y móvil.
+Industrial IoT platform to monitor and remotely operate cold-storage rooms for fruit. It reads each plant's PLCs, centralizes telemetry in real time, fires alerts, and lets technicians adjust setpoints from a desktop, mobile and web app.
 
-Construida para **3W S.R.L.**, empresa de refrigeración industrial y atmósfera controlada del Alto Valle de Río Negro y Neuquén, que instala y mantiene las salas de frío de varios frigoríficos de la zona. Está en producción.
+Built for **3W S.R.L.**, an industrial refrigeration and controlled-atmosphere company in the Alto Valle region of Río Negro and Neuquén (Argentina), which installs and maintains the cold rooms of fruit-packing plants in the area. It is in production and connected to 6 client plants.
 
-> Este repositorio es una vitrina: el código pertenece al proyecto y no se publica. Acá están el problema, la arquitectura y las decisiones técnicas.
+> This repository is a showcase: the code belongs to the project and is not published. What's here is the problem, the architecture and the technical decisions.
 
-## El problema
+## The problem
 
-Una cámara de fruta en atmósfera controlada guarda la cosecha de meses. Si la temperatura se va de rango, el glicol deja de circular o un compresor se detiene, el daño puede ser grande y silencioso.
+A controlled-atmosphere fruit room holds months of harvest. If the temperature drifts out of range, the glycol stops circulating or a compressor stops, the damage can be large and silent.
 
-Antes de este sistema:
+Before this system:
 
-- Cada planta tenía sus PLC y paneles HMI, pero la información quedaba encerrada en la planta.
-- Una falla se descubría cuando alguien la veía en el panel o cuando el técnico llegaba a la planta.
-- Cambiar una consigna implicaba viajar o llamar a alguien que estuviera en la sala de máquinas.
-- Cada planta tenía otra marca de PLC, otro integrador y otro protocolo, así que no había una vista común.
+- Each plant had its own PLCs and HMI panels, but the data stayed locked inside the plant.
+- A failure was found when someone saw it on the panel or when the technician arrived at the plant.
+- Changing a setpoint meant driving there or calling someone who was in the machine room.
+- Each plant had a different integrator, different PLC programs and a different way in (Modbus TCP, Modbus over a serial bus, or only SCADA exports), so there was no common view.
 
-## Qué se construyó
+## What I built
 
-Un sistema de punta a punta, desde el PLC hasta la pantalla del técnico:
+An end-to-end system, from the PLC to the technician's screen:
 
-- **Gateways en planta.** Una Raspberry Pi por planta habla Modbus con los PLC (TCP o serie RS-485, según la instalación) o levanta los exportes CSV del SCADA, normaliza los datos y los publica al backend por WebSocket.
-- **Backend central en tiempo real.** Recibe los snapshots de todas las plantas, guarda el estado actual y el histórico por minuto, evalúa las alertas y reenvía los datos a las apps conectadas.
-- **App multiplataforma.** Escritorio (Windows, macOS y Linux), iOS, Android y web, con una sola base de código. Recorre planta → cámara → variable, grafica en vivo y en histórico, y escribe consignas al PLC.
-- **Motor de alertas.** Umbrales del PLC y definidos por software, alarmas propias del PLC, análisis de tendencia para avisar antes de que una variable cruce el límite, y avisos por push y por mail.
-- **Escritura segura al PLC.** Cada cambio de consigna viaja app → backend → gateway → PLC, se valida contra el mapa de la planta, se habilita por planta y queda auditado con el usuario que lo hizo.
-- **Funciones de operación.** Tratamientos de carga de fruta por cámara, órdenes de trabajo del service con fotos y exportación a PDF, histórico de configuración y panel de indicadores.
-- **Capa de IA, en validación.** Un asistente que responde preguntas sobre la planta con herramientas de solo lectura sobre los datos y una base de conocimiento armada a partir de los programas de los PLC, evaluado contra un set de casos propio. Todavía no está habilitado para los operarios.
+- **On-site gateways.** One Raspberry Pi per plant runs one or more Node.js gateway processes that talk Modbus to the PLCs (TCP, or Modbus ASCII over an RS-485 serial bus) or pick up the SCADA's CSV exports over FTP, normalize the data and publish it to the backend over WebSocket.
+- **Central real-time backend.** Receives snapshots from every plant, stores current state and per-minute history, evaluates alerts and pushes the data to connected apps.
+- **Cross-platform app.** Desktop (Windows and macOS), iOS, Android and web, from a single codebase. Navigates plant → room or equipment, shows live values and history charts, and writes setpoints to the PLC.
+- **Alert engine.** Thresholds from the PLC and defined in software, the PLC's own alarm bits, trend analysis that warns before a variable crosses its limit, and notifications by push and email.
+- **Safe writes to the PLC.** Every setpoint change travels app → backend → gateway → PLC. The gateway validates it against the plant's register map (type, range and scale), writes are enabled plant by plant and equipment by equipment, the value is read back to confirm it, and every change is audited with the user who made it.
+- **Operations features.** Fruit-loading treatments per room, service work orders with photos and PDF export, and a change log of every setpoint change, whether it was made from the app or the plant's own panel.
+- **AI layer, in validation.** An assistant that answers questions about a plant using read-only tools over the data and a knowledge base built from the PLC programs, evaluated against its own test set. It is off by default and not yet available to plant users.
 
-## Arquitectura
+## Architecture
 
 ```mermaid
 flowchart TB
-    subgraph planta["Planta (una por frigorífico)"]
-        plc["PLC de cámaras, sala de máquinas,<br/>compresores y atmósfera controlada"]
-        scada["SCADA / HMI<br/>exporte CSV por FTP"]
-        pub["Gateway en Raspberry Pi<br/>publisher Node.js"]
-        plc -- "Modbus TCP o serie" --> pub
+    subgraph planta["Plant (one Raspberry Pi per plant)"]
+        plc["PLCs for rooms, machine room,<br/>compressors and controlled atmosphere"]
+        scada["SCADA / HMI<br/>CSV export over FTP"]
+        pub["Gateway processes<br/>Node.js publisher"]
+        plc -- "Modbus TCP or serial" --> pub
         scada -- "FTP / CSV" --> pub
     end
 
-    subgraph central["Servidor central"]
+    subgraph central["Central server"]
         be["live-backend<br/>Node · Express · Socket.IO"]
-        db[("PostgreSQL + TimescaleDB<br/>estado actual · histórico por minuto<br/>auditoría · configuración")]
-        alert["Motor de alertas<br/>umbrales · tendencia · alarmas del PLC"]
-        ai["Asistente IA<br/>Claude · herramientas de solo lectura"]
+        db[("PostgreSQL + TimescaleDB<br/>current state · per-minute history<br/>audit · configuration")]
+        alert["Alert engine<br/>thresholds · trend · PLC alarms"]
+        ai["AI assistant<br/>Claude · read-only tools"]
         be <--> db
         be --> alert
         be <--> ai
     end
 
-    subgraph usuarios["Usuarios"]
-        app["App 3W Control<br/>React Native · Electron · Expo"]
-        notif["Push y mail"]
+    subgraph usuarios["Users"]
+        app["3W Control app<br/>React Native · Electron · Expo"]
+        notif["Push and email"]
     end
 
     pub -- "WebSocket: snapshots" --> be
-    be -- "WebSocket: escritura de consignas" --> pub
-    pub -- "escritura validada" --> plc
-    be <-->|"WebSocket + REST, JWT y RBAC"| app
+    be -- "WebSocket: setpoint writes" --> pub
+    pub -- "validated write" --> plc
+    be <-->|"WebSocket + REST, JWT and RBAC"| app
     alert --> notif
 ```
 
-Flujo de lectura: PLC → gateway → backend → base y app. Flujo de escritura: app → backend → gateway → PLC → confirmación de vuelta en la app. Todo viaja con el mismo formato de snapshot (valores, consignas, calidad de la lectura, marca de dato viejo), venga de Modbus en vivo o de un CSV histórico.
+Read path: PLC → gateway → backend → database and app. Write path: app → backend → gateway → PLC → read-back confirmation in the app. Everything travels in the same snapshot format (values, setpoints, read quality, stale-data flag), whether it comes from live Modbus or a SCADA CSV export.
 
 ## Stack
 
-| Capa | Tecnología |
+| Layer | Technology |
 |---|---|
-| Gateways | Node.js, `modbus-serial` (TCP y RTU/ASCII serie), `basic-ftp`, `socket.io-client`, PM2, Tailscale |
+| Gateways | Node.js, `modbus-serial` (Modbus TCP and Modbus ASCII serial), `basic-ftp`, `socket.io-client`, PM2, Tailscale |
 | Backend | Node.js, Express, Socket.IO, JWT, bcrypt, helmet, rate limiting, pino |
-| Datos | PostgreSQL + TimescaleDB (hypertables para la telemetría por minuto), tablas append-only para auditoría y configuración |
-| App | React Native + React Native Web, Expo, Electron con auto-update, Chart.js, jsPDF |
-| Notificaciones | Expo Push (APNs / FCM) y mail |
-| IA | API de Anthropic (Claude), herramientas de consulta sobre la base, set de evaluación propio |
-| Operación | nginx, systemd, backup diario con restauración documentada |
+| Data | PostgreSQL + TimescaleDB (compressed hypertables for per-minute telemetry), append-only tables for audit and configuration |
+| App | React Native + React Native Web, Expo, Electron with auto-update, custom SVG charts, jsPDF and expo-print |
+| Notifications | Expo Push (APNs / FCM) and email |
+| AI | Anthropic API (Claude) for the assistant, OpenAI for alert analysis, SQL read-only tools, custom evaluation set |
+| Ops | systemd, daily database backups with a tested restore, an independent health monitor for the gateways |
 
-## Lo técnicamente difícil
+## The hard parts
 
-- **Cada planta es distinta.** PLC Mitsubishi y Delta, Modbus TCP y Modbus serie ASCII sobre un mismo cable compartido por muchos equipos, paneles con su propia memoria y exportes CSV de SCADA. Todo converge a un único formato de snapshot, y el origen de cada dato queda marcado para no duplicar el histórico.
-- **Mapas de variables generados, no escritos a mano.** Los mapas de registros de cada planta se generan leyendo los proyectos originales del PLC y del panel HMI, con validadores que fallan si una variable no cruza. Así una planta nueva se suma sin transcribir cientos de direcciones.
-- **Escribir al PLC sin sorpresas.** El orden de bytes de los flotantes cambia según la marca, y algunos PLC solo aceptan una escritura si reciben además una señal de confirmación; sin ella, descartan el valor sin avisar. La escritura se habilita planta por planta y cada cambio queda en un registro que no se puede editar ni borrar.
-- **Alertas que no saturan.** Anti-rebote, histéresis, severidad graduada y supresión cuando una cámara está apagada a propósito, para que el aviso que llega sea uno que hay que atender.
-- **Migración sin perder historia.** El backend pasó de MongoDB a PostgreSQL + TimescaleDB con el sistema en producción y sin perder el histórico.
-- **Multi-planta con aislamiento.** Control de acceso por rol y por planta, aplicado tanto en la API REST como en los canales de WebSocket: cada usuario ve solo lo que le corresponde.
+- **Every plant is wired differently.** Delta PLCs over Modbus TCP, 12 PLCs sharing one RS-485 cable with Modbus ASCII, serial stations behind Modbus gateways, and plants where only SCADA CSV exports are available. Everything converges into one snapshot format. Each snapshot carries its source, live data takes precedence over SCADA imports, and historical batches are insert-only, so history isn't duplicated.
+- **Register maps are generated, not hand-written.** Most plants' register maps are generated by reading the original PLC and HMI project files, with validators and a negative self-test that fail if a variable doesn't match. A new plant can be added without transcribing hundreds of addresses.
+- **Writing to the PLC with no surprises.** Some PLCs only accept a new setpoint after a confirmation pulse on a separate bit; without it the value is dropped. The gateway sends that pulse, reads the value back to confirm it, and every change goes into a log that database triggers keep from being edited or deleted.
+- **Alerts that don't overwhelm.** Debouncing, hysteresis, graded severity, suppression after defrost and when a room is intentionally off, and per-plant gating, so every alert that arrives is one worth acting on.
+- **Migration on a live system.** The backend moved from MongoDB to PostgreSQL + TimescaleDB while in production, using dual writes, a resumable backfill and parity checks.
+- **Multi-plant isolation.** Role- and plant-based access control, enforced both in the REST API and on WebSocket channels: each user sees only what they're allowed to.
+- **Tested.** Around 130 backend test files, plus a separate evaluation set for the AI assistant.
 
-## Qué cambió para la operación
+## What changed for operations
 
-- Las fallas se ven cuando pasan, no cuando alguien llega a la planta.
-- Muchas correcciones se hacen a distancia, sin viajar.
-- El técnico tiene en el celular el mismo dato que el panel de la sala de máquinas, con su historial.
-- Cada cambio de consigna queda registrado con quién lo hizo y cuándo.
-- Sumar una planta nueva pasó a ser un procedimiento documentado, no un desarrollo a medida.
+- Failures are seen when they happen, not when someone gets to the plant.
+- Many fixes are done remotely, without driving out.
+- The technician has the same data on their phone as the machine-room panel, with its history.
+- Every setpoint change is logged with who made it and when.
+- Adding a new plant became a documented procedure, not a custom build.
 
-## Mi rol
+## My role
 
-Diseñé, construí y opero el sistema completo: el relevamiento de cada planta, los gateways, el backend, la base de datos, la app, el motor de alertas, la capa de IA, el deploy y el soporte. Lo hice solo, trabajando junto al equipo técnico de 3W, que conoce la refrigeración y valida cada cambio contra la planta real.
+I designed, built and run the whole system: surveying each plant, the gateways, the backend, the database, the app, the alert engine, the AI layer, deployment and support. I did it alone, working alongside 3W's technical team, who know refrigeration and validate every change against the real plant.
 
 Faustino Watschinger · [FW Labs](https://fwlabsllc.com)
